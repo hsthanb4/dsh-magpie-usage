@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const clientPath = fileURLToPath(new URL('../client.js', import.meta.url));
 const source = readFileSync(clientPath, 'utf8');
 const exposure = `globalThis.review = {
-  windowStats, mergeProviderWindows, windowAmounts, pickPrimaryWindow, displayWindowName,
+  windowStats, mergeProviderWindows, collapseQuotaCards, windowAmounts, pickPrimaryWindow, displayWindowName,
   checkActiveSessionModelNow, resolveRouteProvider,
   parseRgb, detectLightTheme, getBrandColor, QuotaDockItem,
   palettes: () => ({ light: LIGHT_THEME, dark: DARK_THEME }),
@@ -313,4 +313,31 @@ test('providers with real windows ignore the balance string', () => {
   assert.equal(merged.length, 1);
   assert.equal(merged[0].name, '智点');
   assert.equal(merged[0].balance, undefined);
+});
+
+test('a key plan card and its key balance card share a pin and collapse to one account', () => {
+  const { api } = harness();
+  const cards = [
+    { provider: 'commandcode', name: 'Command Code', kind: 'plan', plan: 'Example Plan',
+      pin: 'commandcode/example-pin',
+      windows: [{ name: '5 hours', used: 10, remaining: 90 }, { name: 'Credits', used: 20, remaining: 80 }] },
+    { provider: 'commandcode', name: 'Command Code', kind: 'balance',
+      pin: 'commandcode/example-pin', windows: [], balance: '$0.00' },
+  ];
+  const collapsed = api.collapseQuotaCards(cards);
+  assert.equal(collapsed.length, 1);
+  assert.equal(collapsed[0].kind, 'plan');
+  assert.equal(collapsed[0].plan, 'Example Plan');
+  assert.equal(collapsed[0].windows.length, 2);
+
+  const twoKeys = api.collapseQuotaCards([
+    ...cards,
+    { provider: 'commandcode', name: 'Command Code', kind: 'plan',
+      pin: 'commandcode/another', windows: [] },
+  ]);
+  assert.equal(twoKeys.length, 2, 'different pins stay separate accounts');
+  assert.equal(api.collapseQuotaCards([
+    { provider: 'legacy', windows: [] },
+    { provider: 'legacy', windows: [] },
+  ]).length, 2, 'rows without a pin are untouched');
 });
