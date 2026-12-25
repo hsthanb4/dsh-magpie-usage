@@ -487,6 +487,39 @@ window.__ModuleLoader__.load({
       return merged;
     }
 
+    // Magpie 的配额报文按 kind 分行：同一把 key 既可能有 plan 卡（套餐窗口），
+    // 又有 balance 卡（key 余额），两行共用同一个 pin（Magpie quota_pin.go：
+    // pin 是这份额度卡所属的账号或 key）。它们是一个账号/key 的两张卡，
+    // 不能算成两个账号；pin 缺失的旧数据保持原样。
+    function collapseQuotaCards(data) {
+      if (!Array.isArray(data)) return [];
+      const out = [];
+      const atPin = new Map();
+      for (const item of data) {
+        if (!item) continue;
+        const pin = String(item.pin || '').trim();
+        if (!pin) {
+          out.push(item);
+          continue;
+        }
+        const at = atPin.get(pin);
+        if (at === undefined) {
+          atPin.set(pin, out.length);
+          out.push(item);
+          continue;
+        }
+        if (quotaCardRank(item) > quotaCardRank(out[at])) out[at] = item;
+      }
+      return out;
+    }
+
+    // 同一 pin 的多张卡挑信息最全的一张当代表：有额度窗口的 plan 卡优先，
+    // 没有窗口的 balance 卡不会盖掉它。
+    function quotaCardRank(item) {
+      const windows = Array.isArray(item?.windows) ? item.windows.filter(isQuotaWindow).length : 0;
+      return windows * 10 + (item?.plan ? 1 : 0);
+    }
+
     // 状态栏优先展示汇总窗口，避免 Base/Extra 这类子额度先耗尽时把总额度盖掉。
     function isTotalWindow(w) {
       const name = String(w?.name || '');
@@ -1017,6 +1050,8 @@ window.__ModuleLoader__.load({
     // ----------------------------------------------------
     function QuotaDockItem() {
       const { data, loading, error, updatedAt, viewMode, setViewMode, pinnedProvider, setPinned, refresh, activeSessionProviderId, activeSessionSource } = useMagpieQuotas();
+      // 同一 pin 的 plan/balance 两张 Magpie 卡是同一个账号，列表与账号数都按账号算一次。
+      const cards = React.useMemo(() => collapseQuotaCards(data), [data]);
       const sessionLabel = activeSessionSource === 'route' ? '最近路由' : '当前会话';
       const [open, setOpen] = React.useState(false);
       const [showHoverTip, setShowHoverTip] = React.useState(false);
@@ -1084,11 +1119,11 @@ window.__ModuleLoader__.load({
       // 1. 真实当前会话模型 Provider（不受置顶影响！）
       const sessionProviderItem = React.useMemo(() => {
         if (activeSessionProviderId) {
-          const found = data.find((d) => isProviderMatch(d, activeSessionProviderId));
+          const found = cards.find((d) => isProviderMatch(d, activeSessionProviderId));
           if (found) return found;
         }
-        return detectActiveSessionProvider(data);
-      }, [data, activeSessionProviderId]);
+        return detectActiveSessionProvider(cards);
+      }, [cards, activeSessionProviderId]);
 
       // 2. 状态栏圆环所展示的目标账号（置顶优先，无置顶时跟随当前会话模型）
       const { activeItem, activeWindow, isPinned, accountCount, allMergedWindows } = React.useMemo(() => {
@@ -1096,7 +1131,7 @@ window.__ModuleLoader__.load({
         let pinned = false;
 
         if (pinnedProvider) {
-          item = data.find((d) => isProviderMatch(d, pinnedProvider));
+          item = cards.find((d) => isProviderMatch(d, pinnedProvider));
           if (item) pinned = true;
         }
 
@@ -1105,7 +1140,7 @@ window.__ModuleLoader__.load({
         }
 
         if (!item) {
-          const sorted = data
+          const sorted = cards
             .filter((d) => d.windows && d.windows.length > 0)
             .sort((a, b) => {
               if (a.last && !b.last) return -1;
@@ -1118,11 +1153,11 @@ window.__ModuleLoader__.load({
         }
 
         if (!item) {
-          item = data.find((d) => d.windows && d.windows.length > 0) || data[0];
+          item = cards.find((d) => d.windows && d.windows.length > 0) || cards[0];
         }
 
         // 核心优化：汇总属于该 Provider 的所有账号，合并计算综合配额进度
-        const providerAccounts = item ? data.filter((d) => isProviderMatch(d, item.provider || item.name)) : [];
+        const providerAccounts = item ? cards.filter((d) => isProviderMatch(d, item.provider || item.name)) : [];
         const mergedWindows = mergeProviderWindows(providerAccounts);
 
         let win = null;
@@ -1137,12 +1172,11 @@ window.__ModuleLoader__.load({
           accountCount: providerAccounts.length,
           allMergedWindows: mergedWindows,
         };
-      }, [data, pinnedProvider, sessionProviderItem]);
+      }, [cards, pinnedProvider, sessionProviderItem]);
 
       // 卡片列表排序：置顶项排第一，真实会话模型排第二，其余在后
       const sortedCards = React.useMemo(() => {
-        if (!Array.isArray(data)) return [];
-        const list = [...data];
+        const list = [...cards];
         list.sort((a, b) => {
           const aPinned = isProviderMatch(a, pinnedProvider);
           const bPinned = isProviderMatch(b, pinnedProvider);
@@ -1157,7 +1191,7 @@ window.__ModuleLoader__.load({
           return 0;
         });
         return list;
-      }, [data, pinnedProvider, sessionProviderItem]);
+      }, [cards, pinnedProvider, sessionProviderItem]);
 
       const isCooling = activeWindow?.display === '冷却中';
       const isSynthetic = Boolean(activeWindow?.synthetic);
@@ -1717,7 +1751,7 @@ window.__ModuleLoader__.load({
                     const infoWindows = item.windows.filter(isInfoItem);
                     // 上游不提供百分比额度时（Google AI Studio 正常状态下只有服务信息），
                     // 用该 Provider 的可用账号数合成一条状态行，避免卡片中部空白。
-                    const providerAccounts = data.filter((d) => isProviderMatch(d, item.provider || item.name));
+                    const providerAccounts = cards.filter((d) => isProviderMatch(d, item.provider || item.name));
                     // 没有百分比窗口但给了 balance 的 Provider（QwenWork 等）：用合成「余额」窗口。
                     const mergedWindows = quotaWindows.length > 0
                       ? []
